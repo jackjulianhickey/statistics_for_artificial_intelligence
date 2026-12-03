@@ -1,0 +1,584 @@
+---
+title: "ST5001 | Website A/B Experiment"
+subtitle: "Assignment 4"
+author: "Jack Hickey - 26257770"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+    df_print: default
+  word_document:
+    toc: true
+    toc_depth: 2
+  pdf_document:
+    toc: true
+params:
+  alpha: 0.05
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 8,
+  fig.height = 4.5,
+  out.width = "95%",
+  fig.align = "center",
+  digits = 4
+)
+
+fmt_pct <- function(x, digits = 1) {
+  sprintf(paste0("%.", digits, "f%%"), 100 * x)
+}
+```
+
+# Research Question and Experimental Design
+
+**Objective.** We want to decide whether website **B** (a new
+variant) improves outcomes compared with website **A** (the current
+website). The supplied data contains **300 customer observations**. Each
+observation records website variant, visit duration in seconds and
+whether the customer's query was resolved.
+
+**Explanatory factor:** `Variant` (A or B), a *between-subject* factor.
+
+**Response 1:** `Time` (seconds), a *continuous numerical* outcome.
+
+**Response 2:** `Resolved` (Yes/No), a *binary categorical* outcome.
+
+In a between-subject design each customer is assigned to only one website (A or B) and is measured once, so the two groups contain different people. The A and B times are therefore independent samples, with no natural pairing between one A customer and one B customer. That is why we use independent-group methods, not a paired or repeated-measures analysis, which needs the same person measured under both conditions. The dataset has no customer ID, so we assume there is no overlap but cannot check it. To make a strong causal claim we would need evidence that customers were randomly allocated, and that the two groups ran over the same period under the same conditions.
+
+# Design Concerns and Limitations
+
+Key concerns of the study design:
+
+- **Allocation.** The brief doesn't confirm random assignment. If B happened to get easier queries or more experienced users, the time and resolution differences could reflect case-mix, not website design.
+- **Independence.** With no customer ID we can't tell whether someone visited more than once or saw both versions. Repeat visits would make observations correlated, which makes our p-values look more convincing than they are, and customers seen in both groups would break the independence between groups.
+- **Representativeness and measurement.** We don't know which days or times the 300 customers came from, or how visit time and "resolved" were defined, so the results may not carry over to all future visitors.
+- **Two outcomes.** A shorter visit is not automatically a successful one, since a customer might give up. B being both faster and more resolved is reassuring that there is a potential correlation but this alone does not establish that customers resolve their queries faster.
+
+A practical improvement is to randomise at customer level using a logged customer ID, and to state the primary outcome before collecting data.
+
+# Data Inspection and Preparation
+
+```{r import-data}
+ab_raw <- read.csv("ab_test.csv", stringsAsFactors = FALSE)
+
+# Inspect the data
+str(ab_raw)
+head(ab_raw)
+names(ab_raw)
+```
+
+```{r validate-data}
+required_columns <- c("Variant", "Time", "Resolved")
+stopifnot(all(required_columns %in% names(ab_raw)))
+
+# Ensuring data is clean
+ab_raw$Variant  <- trimws(ab_raw$Variant)
+ab_raw$Resolved <- trimws(ab_raw$Resolved)
+
+# Fail rather than silently analysing invalid values
+stopifnot(all(!is.na(ab_raw$Variant)),
+          all(!is.na(ab_raw$Resolved)),
+          all(ab_raw$Variant %in% c("A", "B")),
+          all(ab_raw$Resolved %in% c("Yes", "No")),
+          is.numeric(ab_raw$Time),
+          all(is.finite(ab_raw$Time)),
+          all(ab_raw$Time > 0))
+
+ab <- ab_raw
+ab$Variant <- factor(ab$Variant, levels = c("A", "B"))
+ab$Resolved <- factor(ab$Resolved, levels = c("No", "Yes"))
+ab$ResolvedYes <- as.integer(ab$Resolved == "Yes")
+
+data.frame(
+  total_rows = nrow(ab),
+  duplicate_rows = sum(duplicated(ab)),
+  missing_cells = sum(is.na(ab))
+)
+table(ab$Variant)
+table(ab$Variant, ab$Resolved)
+
+# Separate treatment groups
+A <- subset(ab, Variant == "A")
+B <- subset(ab, Variant == "B")
+stopifnot(nrow(A) > 1, nrow(B) > 1)
+```
+
+Each group has 150 customers (300 in total). There are no missing values and no fully duplicated rows. This does not rule out repeat customers, as there is no ID. If the same person appears more than once, their results are correlated, so the independence assumption behind the tests would be weakened.
+
+# Numerical and Graphical Summaries
+
+## Numerical Summaries
+
+```{r numerical-summary}
+summarise_group <- function(d) {
+  data.frame(
+    n = nrow(d),
+    mean_time_s = mean(d$Time),
+    sd_time_s = sd(d$Time),
+    median_time_s = median(d$Time),
+    Q1_time_s = unname(quantile(d$Time, 0.25)),
+    Q3_time_s = unname(quantile(d$Time, 0.75)),
+    IQR = unname(quantile(d$Time, 0.75) - quantile(d$Time, 0.25)),
+    min_time_s = min(d$Time),
+    max_time_s = max(d$Time),
+    resolved_yes = sum(d$ResolvedYes),
+    resolved_no = sum(1 - d$ResolvedYes),
+    resolved_rate = mean(d$ResolvedYes),
+    under_180_s = sum(d$Time < 180)
+  )
+}
+
+summary_A <- summarise_group(A)
+summary_B <- summarise_group(B)
+summary_table <- rbind(
+  data.frame(Variant = "A (current)", summary_A),
+  data.frame(Variant = "B (new)", summary_B)
+)
+
+# Round for presentation
+summary_display <- summary_table
+numeric_cols <- vapply(summary_display, is.numeric, logical(1))
+summary_display[numeric_cols] <-
+  lapply(summary_display[numeric_cols], round, digits = 2)
+
+knitr::kable(summary_display,
+             caption = "Observed time and resolution summaries by variant")
+```
+
+```{r effect-size-descriptive}
+mean_difference_B_minus_A <- mean(B$Time) - mean(A$Time)
+time_reduction_pct <- (mean(A$Time) - mean(B$Time)) / mean(A$Time)
+pA <- mean(A$ResolvedYes)
+pB <- mean(B$ResolvedYes)
+resolution_difference_pp <- 100 * (pB - pA)
+
+sd_difference <- sd(B$Time) - sd(A$Time) 
+
+data.frame(
+  metric = c("Mean time difference (B - A), seconds",
+             "Time reduction (A to B), %",
+             "Resolution difference (B - A), percentage points",
+             "Standard Deviation Difference"),
+  estimate = round(c(mean_difference_B_minus_A,
+                     100 * time_reduction_pct,
+                     resolution_difference_pp,
+                     sd_difference),2)
+) |>
+  knitr::kable(caption = "Descriptive effect sizes")
+```
+The new website has an observed mean visit time of 207.16 seconds, compared with 290.15 seconds for the current site (B − A = −82.99 seconds). B is about 83 seconds (roughly 1.4 minutes) faster on average, a 28.6% reduction. That is a large practical difference, since A's mean is about 4.8 minutes and B's is about 3.5. Spread is larger on B (SD 50.5 s vs 36.7 s and IQR 69.3 s vs 49.3 s). Resolution was 49.3% on A and 60.0% on B, a difference of 10.7 percentage points. This is a difference in percentage points, not a relative percentage increase. These figures are descriptive only, and we need the test in Section 7 before claiming a real improvement.
+
+## Graphical Summaries of Visit Time
+
+```{r graphs-packages}
+library(ggplot2)
+```
+
+```{r time-boxplot}
+ggplot(ab, aes(x = Variant, y = Time, fill = Variant)) +
+  geom_boxplot(alpha = 0.50, outlier.shape = NA, width = 0.5) +
+  geom_jitter(width = 0.13, alpha = 0.30, size = 1.2) +
+  labs(title = "Visit duration by website version",
+       x = "Website variant",
+       y = "Visit time (seconds)") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+```{r time-histograms}
+ggplot(ab, aes(x = Time, fill = Variant)) +
+  geom_histogram(bins = 16, colour = "white", alpha = 0.8) +
+  facet_wrap(~Variant, ncol = 2) +
+  geom_vline(xintercept = 180, linetype = "dashed") +
+  labs(title = "Distribution of visit times",
+       subtitle = "Dashed line marks three minutes (180 s)",
+       x = "Time (seconds)",
+       y = "Number of customers") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+## Graphical Summary of Resolution
+
+```{r resolution-bars}
+ggplot(ab, aes(x = Variant, fill = Resolved)) +
+  geom_bar(position = "fill", width = 0.60) +
+  scale_y_continuous(labels = function(x) paste0(round(x * 100), "%")) +
+  labs(title = "Query resolution by website version",
+       x = "Website variant",
+       y = "Proportion of customers",
+       fill = "Query resolved?") +
+  theme_minimal()
+```
+In the boxplot it is clear that group B participants spend less time on the website which we are to assume is a positive measure but there is also a greater variance of time spent on the website than those in group A who show tighter clustering around the median. The median is about 291 s on A and 212 s on B, so B sits clearly lower. B's box and spread are wider.
+
+Both histograms are roughly bell-shaped and single-peaked, with A slightly stretched towards long visits and B towards short ones, so a normal model is reasonable for the analysis that follows. The histograms also reinforce that participants in Group B spend less time on the site with a strong portion of participants on the site for less than 180 seconds compared with no participants in Group A. The jittered points show no extreme outliers (the boxplot hides outlier markers). About a third of B visits fall under 180 s versus none on A. 
+
+In the bar chart, the share resolved is higher on B (60% vs 49%), but a bar chart cannot show whether that gap is statistically reliable.
+
+# Estimating the Required Probabilities
+
+## Probability that a B customer spends under three minutes
+
+Let \(T_B\) denote visit time for a randomly selected customer using
+site B. The event is **\(T_B < 180\) seconds**, because 3 minutes = 180
+seconds.
+
+**Approach 1 — empirical (directly from observed visits).**
+
+\[
+\widehat{P}(T_B < 180) =
+\frac{\text{number of B visits shorter than 180 s}}{n_B}.
+\]
+
+**Approach 2 — fitted normal model (a model-based estimate).**
+
+If visit times for B are approximately normally distributed,
+
+\[
+T_B \sim N(\mu_B,\sigma_B^2),\qquad
+\widehat{P}(T_B < 180) =
+\Phi\!\left(\frac{180-\bar T_B}{s_B}\right).
+\]
+
+```{r probability-under-three}
+under_three_count <- sum(B$Time < 180)
+p_under_three_empirical <- under_three_count / nrow(B)
+
+p_under_three_normal <- pnorm(180,
+                             mean = mean(B$Time),
+                             sd = sd(B$Time))
+
+data.frame(
+  method = c("Observed fraction", "Fitted normal probability"),
+  probability = round(c(p_under_three_empirical,
+                        p_under_three_normal), 4)
+) |>
+  knitr::kable(caption = "Two estimates for P(Time_B < 180 seconds)")
+```
+
+The estimated probability that a randomly selected B customer spends under three minutes on the site is 0.327, or 32.7%, using the observed proportion (49 of 150 visits under 180 s). The fitted normal model gives 0.295. They differ because the empirical value comes directly from one random sample, which contains sampling noise, while the normal value is a smooth model based on the sample mean and SD. The estimates are reasonably close, although they differ by about 3.2 percentage points. The histograms provide additional support for using a normal approximation, but this remains an assumption.
+
+## Probability of resolving at least 70% of 55 daily queries for B
+
+Assume **55 independent customers** visit site B in a day, each
+having the same query-resolution probability \(p_B\). Define
+\(X\) = number of their queries resolved.
+
+\[
+X \sim \operatorname{Binomial}(n=55,p=p_B).
+\]
+
+The threshold **must** be an integer. Since \(0.70 \times 55=38.5\),
+"at least 70%" means **at least 39 queries resolved**.
+
+\[
+P\left(\frac{X}{55}\ge 0.70\right)
+=P(X\ge 39)=1-P(X\le 38).
+\]
+
+```{r probability-daily-success}
+daily_customers <- 55
+target_fraction <- 0.70
+min_resolved <- ceiling(daily_customers * target_fraction)
+pB_hat <- mean(B$ResolvedYes)
+
+p_at_least_target <- pbinom(
+  q = min_resolved - 1,
+  size = daily_customers,
+  prob = pB_hat,
+  lower.tail = FALSE
+)
+
+data.frame(
+  daily_customers = daily_customers,
+  minimum_resolved = min_resolved,
+  estimated_single_visit_success_rate = round(pB_hat, 4),
+  probability_day_meets_target = round(p_at_least_target, 4)
+) |>
+  knitr::kable(caption = "Plug-in binomial prediction for a 55-customer day")
+```
+
+```{r binomial-threshold-figure}
+daily_counts <- 0:daily_customers
+daily_dist <- data.frame(
+  resolved_count = daily_counts,
+  probability = dbinom(daily_counts, daily_customers, pB_hat),
+  meets_target = factor(
+    ifelse(daily_counts >= min_resolved, "Meets 70% target", "Below 70%"),
+    levels = c("Below 70%", "Meets 70% target")
+  )
+)
+
+ggplot(daily_dist,
+       aes(x = resolved_count, y = probability, fill = meets_target)) +
+  geom_col(width = 0.85) +
+  geom_vline(xintercept = min_resolved - 0.5, linetype = "dashed") +
+  labs(title = "Predicted number of queries resolved in a day",
+       subtitle = "Site B assumes 55 independent visits and constant p",
+       x = "Number resolved (out of 55)",
+       y = "Probability",
+       fill = "Outcome") +
+  theme_minimal()
+```
+
+Under the binomial model with p = 0.60, there is about a 6.3% chance that at least 39 of 55 queries are resolved in a day. A 60% individual rate means we expect about 33 resolved per day (60% of 55). Reaching 39 (70.9%) requires a day well above normal, roughly 1.65 standard deviations above the mean. We use `pbinom(38, ..., lower.tail = FALSE)` because `pbinom(q)` gives P(X ≤ q), so the upper tail beyond 38 is P(X ≥ 39). The calculation assumes the 55 customers are independent and share the same resolution probability, which is a simplification.
+
+# Comparing Average Visit Times
+
+## Welch's t-test and 95% Confidence Interval
+
+Define \(\mu_A\) and \(\mu_B\) as population mean times in seconds.
+
+The effect we estimate is **\(\mu_B-\mu_A\)**.
+
+**Primary two-sided hypotheses:**
+
+\[
+H_0:\mu_B-\mu_A=0
+\qquad \text{versus}\qquad
+H_1:\mu_B-\mu_A\ne0.
+\]
+
+A *negative* estimate favours the new site **if a shorter visit is
+indeed better**.
+
+**Choice of test:** A **Welch independent two-sample t-test** compares
+mean times without assuming the two population variances are identical.
+With about 150 observations per group, it is usually reasonably robust
+to moderate non-normality. Independence is still essential.
+
+```{r time-welch-test}
+time_test <- t.test(
+  x = B$Time,
+  y = A$Time,
+  alternative = "two.sided",
+  conf.level = 1 - params$alpha,
+  var.equal = FALSE
+)
+
+time_test
+
+time_results <- data.frame(
+  effect = "Mean time B - A (seconds)",
+  estimate = unname(mean(B$Time) - mean(A$Time)),
+  ci_lower = unname(time_test$conf.int[1]),
+  ci_upper = unname(time_test$conf.int[2]),
+  p_value = unname(time_test$p.value)
+)
+
+time_results_display <- time_results
+
+# Round the numerical columns
+time_results_display$estimate <- round(time_results$estimate, 2)
+time_results_display$ci_lower <- round(time_results$ci_lower, 2)
+time_results_display$ci_upper <- round(time_results$ci_upper, 2)
+
+# p-value displays as 0 without this
+time_results_display$p_value <- format.pval(
+  time_results$p_value,
+  digits = 3,
+  eps = 0.001
+)
+
+knitr::kable(
+  time_results_display,
+  caption = "Welch test and 95% CI for mean-time difference"
+)
+
+
+```
+
+A Welch two-sample t-test compared mean visit times between A and B. The estimated B − A mean difference was −83.0 seconds, with a 95% confidence interval of [−93.0, −73.0] and a two-sided p-value of < 0.001 (t = −16.29, df ≈ 272). At the 5% level we reject the null hypothesis of no difference. This indicates that B visits are shorter than A visits by between about 73 and 93 seconds on average, roughly 25% to 32% of A's mean. That is both statistically clear and practically large, assuming shorter is better and the observations are independent.
+
+The histograms (Section 4.2) and boxplot show that visit times in both groups are roughly bell-shaped and single-peaked, with no extreme outliers. A is slightly stretched towards long visits and B is wider, with more short visits. These are mild departures from normality, and with 150 customers per group the Welch test is robust to them. It also does not require equal variances, which matters because B is more spread out than A. Independence and allocation matter more than small departures from normality, because they cannot be fixed by transformation. If customers repeat, or B received systematically different customers, the estimate itself would be biased or the p-value too optimistic.
+
+## Bootstrap Confidence Interval for the Mean Difference
+
+As a check that does not rely on a normal approximation, we resample the
+observed customers **with replacement within each variant** 10,000 times,
+recompute \(\bar T_B-\bar T_A\) each time, and take the 2.5th and 97.5th
+percentiles of the resulting differences.
+
+```{r bootstrap-time}
+set.seed(26257770)
+n_boot <- 10000
+
+boot_time_diff <- replicate(n_boot,
+  mean(sample(B$Time, replace = TRUE)) -
+  mean(sample(A$Time, replace = TRUE)))
+
+boot_time_ci <- quantile(boot_time_diff, c(0.025, 0.975))
+
+knitr::kable(
+  data.frame(
+    Method = c("Welch t-test", "Bootstrap percentile"),
+    Lower = unname(round(c(time_test$conf.int[1], boot_time_ci[1]), 2)),
+    Upper = unname(round(c(time_test$conf.int[2], boot_time_ci[2]), 2))
+  ),
+  caption = "95% intervals for mean time difference (B - A), seconds"
+)
+```
+
+The 95% bootstrap interval for the mean time difference (B − A) is
+[`r format(round(boot_time_ci[1], 1), nsmall = 1)`, `r format(round(boot_time_ci[2], 1), nsmall = 1)`] seconds,
+compared with [`r format(round(time_test$conf.int[1], 1), nsmall = 1)`,
+`r format(round(time_test$conf.int[2], 1), nsmall = 1)`] seconds from the Welch test. The bootstrap interval `r if (boot_time_ci[1] <= 0 && boot_time_ci[2] >= 0) "includes" else "does not include"` 0. The bootstrap interval is almost identical to the Welch interval and excludes 0, so it supports the conclusion that B has a shorter mean visit time.
+
+# Comparing Query Resolution Rates
+
+## Two-Proportion Test and 95% Confidence Interval
+
+Define \(p_A=P(\text{Resolved = Yes}\mid A)\) and
+\(p_B=P(\text{Resolved = Yes}\mid B)\).
+
+The effect of interest is **\(p_B-p_A\)**, expressed either as a
+probability difference or in **percentage points**.
+
+**Primary two-sided hypotheses:**
+
+\[
+H_0:p_B-p_A=0
+\qquad \text{versus}\qquad
+H_1:p_B-p_A\ne0.
+\]
+
+Unlike the time response, `Resolved` is **Yes/No**, so a two-sample
+**proportion test** is appropriate.
+
+```{r resolution-two-proportion-test}
+resolved_B <- sum(B$ResolvedYes)
+resolved_A <- sum(A$ResolvedYes)
+
+resolution_test <- prop.test(
+  x = c(resolved_B, resolved_A),
+  n = c(nrow(B), nrow(A)),
+  alternative = "two.sided",
+  conf.level = 1 - params$alpha
+)
+
+resolution_test
+
+resolution_results <- data.frame(
+  effect = "Resolution probability B - A",
+  estimate = pB - pA,
+  ci_lower = unname(resolution_test$conf.int[1]),
+  ci_upper = unname(resolution_test$conf.int[2]),
+  p_value = unname(resolution_test$p.value)
+)
+knitr::kable(round(resolution_results[-1], 4),
+             caption = "Two-sample proportion test and approximate 95% CI")
+```
+
+```{r expected-counts}
+rbind(
+  A = c(Yes = resolved_A, No = nrow(A) - resolved_A),
+  B = c(Yes = resolved_B, No = nrow(B) - resolved_B)
+) |>
+  knitr::kable(caption = "Observed binary-outcome counts")
+```
+
+The resolution rate was 49.3% for the current site and 60.0% for the new site, a difference of 10.7 percentage points. The approximate 95% CI for p_B − p_A was [−1.2, +22.5] percentage points, and the two-sided p-value was 0.081. Accordingly, at the 5% level we do not reject the null hypothesis. 
+Although B had a higher observed resolution rate, the 95% confidence interval includes zero. Therefore, the data do not provide sufficient evidence of a population-level improvement at the 5% significance level. The results remain consistent with anything from a small reduction in resolution rate to a substantial improvement.
+
+## Bootstrap Confidence Interval for the Difference in Proportions
+
+The same resampling idea is applied to the resolved/not-resolved outcome.
+Within each variant, resample the customers with replacement and
+recompute \(\hat p_B-\hat p_A\).
+
+```{r bootstrap-proportion}
+set.seed(26257770)
+
+boot_prop_diff <- replicate(n_boot,
+  mean(sample(B$ResolvedYes, replace = TRUE)) -
+  mean(sample(A$ResolvedYes, replace = TRUE)))
+
+boot_prop_ci <- quantile(boot_prop_diff, c(0.025, 0.975))
+
+knitr::kable(
+  data.frame(
+    Method = c("prop.test", "Bootstrap percentile"),
+    Lower = unname(round(100 * c(resolution_test$conf.int[1], boot_prop_ci[1]), 2)),
+    Upper = unname(round(100 * c(resolution_test$conf.int[2], boot_prop_ci[2]), 2))
+  ),
+  caption = "95% intervals for resolution difference (B - A), percentage points"
+)
+```
+
+The 95% bootstrap interval for the difference in resolution rates
+(B − A) is [`r format(round(100 * boot_prop_ci[1], 1), nsmall = 1) `,
+`r format(round(100 * boot_prop_ci[2], 1), nsmall = 1)`] percentage points, compared with
+[`r format(round(100 * resolution_test$conf.int[1], 1), nsmall = 1)`,
+`r format(round(100 * resolution_test$conf.int[2], 1), nsmall = 1)`] from `prop.test()`. The bootstrap interval `r if (boot_prop_ci[1] <= 0 && boot_prop_ci[2] >= 0) "includes" else "does not include"` 0. The bootstrap interval is close to the prop.test interval and includes 0, so it agrees that the evidence for a population-level improvement in resolution is not conclusive at the 5% level.
+
+# 95%/95% Tolerance Intervals for Visit Time
+
+## Tolerance Intervals for Variants A and B
+
+```{r tolerance-intervals}
+
+tol_A <- tolerance::normtol.int(
+  A$Time, alpha = 0.05, P = 0.95, side = 2
+)
+tol_B <- tolerance::normtol.int(
+  B$Time, alpha = 0.05, P = 0.95, side = 2
+)
+
+tol_A
+tol_B
+
+tol_table <- data.frame(
+  Variant = c("A (current)", "B (new)"),
+  lower_seconds = c(tol_A[["2-sided.lower"]],
+                    tol_B[["2-sided.lower"]]),
+  upper_seconds = c(tol_A[["2-sided.upper"]],
+                    tol_B[["2-sided.upper"]])
+)
+knitr::kable(
+  data.frame(Variant = tol_table$Variant,
+             lower_seconds = round(tol_table$lower_seconds, 2),
+             upper_seconds = round(tol_table$upper_seconds, 2)),
+  caption = "Two-sided normal-theory 95%/95% tolerance intervals"
+)
+```
+
+A 95%/95% tolerance interval for individual visit times on A is [210.2, 370.1] seconds and on B is [97.4, 316.9] seconds. We are 95% confident that each interval contains at least 95% of the corresponding population's visit times. B's interval is shifted much lower and is wider (interval width about 220 s vs 160 s), so B visits are faster but less predictable. The intervals overlap between about 210 and 317 s, so although average times differ clearly, individual visits can look similar on both sites. In practical terms, at least 95% of individual visits to A are expected to last between about 3.5 and 6.2 minutes, and to B between about 1.6 and 5.3 minutes, so the company can expect some B customers to finish very quickly but others to take nearly as long as on A.
+
+This normal-theory interval relies on visit times being roughly normal. The histograms and boxplot show roughly symmetric, bell-shaped data with only mild departures from normality and no extreme outliers, so the normal-theory tolerance interval seems reasonable.
+
+# Conclusion and Recommendation
+
+## Summary of Findings and Recommendation
+
+```{r executive-summary-table}
+evidence <- data.frame(
+  Criterion = c(
+    "Mean visit time (B - A), seconds",
+    "Resolution rate (B - A), percentage points",
+    "P(B time < 180 s): empirical estimate",
+    "P(B time < 180 s): normal-model estimate",
+    "P(at least 70% of 55 B queries resolved)"
+  ),
+  Value = c(
+    sprintf("%.1f", mean_difference_B_minus_A),
+    sprintf("%.1f", resolution_difference_pp),
+    sprintf("%.3f", p_under_three_empirical),
+    sprintf("%.3f", p_under_three_normal),
+    sprintf("%.3f", p_at_least_target)
+  )
+)
+knitr::kable(evidence)
+```
+
+Based on the strong time result (B is about 83 seconds faster, 95% CI −93 to −73 s, p < 0.001) and the fact that the resolution rate was higher on B in the sample (60% vs 49%), I recommend running a larger, better-controlled experiment before a full launch. The time result carries the most weight because it is large and statistically clear. On resolution, the improvement of 10.7 percentage points is not statistically established (p = 0.081, 95% CI −1.2 to +22.5 percentage points), though the CI suggests B is unlikely to be much worse. B visits fall under three minutes with probability about 0.33, and the chance of a 55-customer day reaching 70% resolved is only about 6%, so a 70% daily target is unrealistic for B as it currently performs. The tolerance intervals show B is faster but more variable for individual customers. However, we don't know that allocation was random or that customers were independent, and a shorter visit is only valuable if the query was actually resolved. A follow-up experiment with verified random assignment, customer IDs and resolution as a pre-specified primary outcome would help settle this.

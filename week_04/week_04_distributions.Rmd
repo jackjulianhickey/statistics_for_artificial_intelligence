@@ -1,0 +1,40 @@
+---
+title: "week_04_lecture"
+output: html_document
+date: "2026-10-14"
+---
+## Binomial Distribution
+
+```{r}
+
+dbinom(0, 10, 0.24)
+dbinom(5, 10, 0.24)
+sum(dbinom(5:8, 10, 0.24))
+
+```
+
+## Poisson
+
+```{r}
+library(devtools)
+install_github('jalapic/engsoccerdata', username = "jalapic")
+library(engsoccerdata)
+library(dplyr) # Add this line for select()
+england %>% select(totgoal) %>% summary()
+```
+
+```{r}
+dpois(2, 2.88)
+dpois(2, 2.861)
+sum(dpois(4:1000000, 2.88))
+1 - sum(dpois(0:3, 2.88))
+```
+
+So we know the distribution of a goal over a game but what about over a weekend if we assume 10 games? 2.88 x 10. So 30 goals in a weekend?
+
+```{r}
+dpois(30, 28.8)
+
+```
+
+.

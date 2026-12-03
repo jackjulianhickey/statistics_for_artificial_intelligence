@@ -1,0 +1,117 @@
+---
+title: "Circles_CLT"
+author: "John Newell"
+date: "21 September 2020"
+output: html_document
+---
+
+### Circles Data
+
+```{r}
+library(ggridges)
+library(viridis)
+library(tidyverse)
+
+```
+
+Read in the data
+
+
+```{r}
+
+diameters.df <- read.csv("diameters.csv", header=TRUE)
+
+head(diameters.df)
+
+```
+
+
+Population mean ?
+
+
+```{r}
+
+mean(diameters.df$diameter)
+
+```
+
+
+## What if we took samples of size 5 at random from the population?
+
+Take a simple random sample of size 5 without replacement (i.e. a raffle)
+
+```{r}
+sample(diameters.df$diameter, size=5, replace=FALSE)
+```
+
+
+Take a simple random sample of size 5 without replacement (i.e. a raffle) and calculate the sample mean:
+
+```{r}
+mean(sample(diameters.df$diameter, size=5, replace=FALSE))
+```
+Let's write a function to do this:
+
+```{r}
+circles.clt <-function(pop, sample.size, number.samples){
+  
+  samp.means<-numeric()
+  
+  for (i in 1:number.samples)
+  {
+    
+    samp.means[i]<-mean(sample(pop[,1],sample.size))
+  }
+  samp.means
+}
+  
+```
+
+
+
+Take 1000 samples of size 5, calculate the sample mean (i.e. the statistic) and plot the 1000 sample means (i.e. the sampling distribution)
+
+```{r}
+srs.sample.5 <- circles.clt(pop=diameters.df, sample.size=5, number.samples=1000)
+
+hist(srs.sample.5)
+```
+
+
+Take 1000 samples of size 15, calculate the sample mean (i.e. the statistic) and plot the 1000 sample means (i.e. the sampling distribution)
+
+```{r}
+srs.sample.15 <- circles.clt(pop=diameters.df, sample.size=15, number.samples=1000)
+
+hist(srs.sample.15)
+```
+
+
+Take 1000 samples of size 25, calculate the sample mean (i.e. the statistic) and plot the 1000 sample means (i.e. the sampling distribution)
+
+```{r}
+srs.sample.25 <- circles.clt(pop=diameters.df, sample.size=25, number.samples=1000)
+
+hist(srs.sample.25)
+```
+
+
+Tidy the results into a dataframe (long format) and plot the densities
+
+```{r}
+
+srs.sample.5 <- circles.clt(pop=diameters.df, sample.size=5, number.samples=1000)
+srs.sample.15 <- circles.clt(pop=diameters.df, sample.size=15, number.samples=1000)
+srs.sample.25 <- circles.clt(pop=diameters.df, sample.size=25, number.samples=1000)
+
+
+srs.res <- data.frame(SRS.Size.5 = srs.sample.5, SRS.Size.15 = srs.sample.15, SRS.Size.25 = srs.sample.25)
+
+srs.res.long <- pivot_longer(srs.res, cols = SRS.Size.5:SRS.Size.25, names_to = "Sample", values_to = "Estimate")
+```
+
+
+```{r}
+ggplot(srs.res.long, aes(x=Estimate, y=Sample, fill = ..x..)) + geom_density_ridges_gradient(jittered_points = TRUE, position = "raincloud", alpha = 0.7, scale = 0.9) + scale_fill_viridis(name = "Estimate", option = "E") + labs(x = "Estimated Diameter", y = "") + labs(color = "Estimate") + ggtitle("Estimate by Sample Size")
+```
+

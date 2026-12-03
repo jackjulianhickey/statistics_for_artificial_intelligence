@@ -1,0 +1,44 @@
+# R / RStudio session & project artifacts
+.Rhistory
+.Rapp.history
+.RData
+.RDataTmp
+.Ruserdata
+.Rproj.user/
+.Renviron
+.Rprofile
+rsconnect/
+
+# R Markdown / knitr rendered outputs & caches
+*.html
+*.nb.html
+*.docx
+*.knit.md
+*.utf8.md
+*_cache/
+*_files/
+figure/
+
+# LaTeX build artifacts (when knitting to PDF)
+*.aux
+*.log
+*.out
+*.tex
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# Archives & temporary files
+*.zip
+*.tar.gz
+*.tmp
+*~
+
+# macOS & editor files
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+.vscode/
+.idea/
